@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import datetime as dt
 import json
+import os
 import re
 import sys
 import time
@@ -525,6 +526,10 @@ class SettingsDialog(QDialog):
         self.update_button.setIcon(app_icon("arrows-rotate"))
         self.update_button.clicked.connect(parent.start_application_update)
         application_layout.addWidget(self.update_button)
+        if os.environ.get("VIEWFINDRR_PACKAGE_MANAGER") == "homebrew":
+            self.update_button.setEnabled(False)
+            self.update_button.hide()
+            self.update_status.setText("To update, run: brew upgrade viewfindrr")
         layout.addWidget(application)
         power = QGroupBox("Streaming & power")
         power_layout = QVBoxLayout(power)
@@ -2184,6 +2189,9 @@ class MonitorWindow(QMainWindow):
 
     @staticmethod
     def _output_dir() -> Path:
+        if sys.platform == "darwin" and os.environ.get("VIEWFINDRR_PACKAGE_MANAGER") == "homebrew":
+            # Homebrew commands may be run from a read-only directory.
+            return Path.home() / "Movies" / "Viewfindrr"
         return Path.cwd() / "recordings"
 
     def _tick(self) -> None:
@@ -2276,6 +2284,9 @@ class MonitorWindow(QMainWindow):
             self._phone_remote.stop(reason)
 
     def start_application_update(self) -> None:
+        # The shell updater targets the separate user-local Python installation.
+        if os.environ.get("VIEWFINDRR_PACKAGE_MANAGER") == "homebrew":
+            return
         if sys.platform == "win32":
             if self.settings_dialog is not None:
                 self.settings_dialog.set_update_state("In-app updates are currently available on macOS and Linux.")
@@ -2342,6 +2353,13 @@ class MonitorWindow(QMainWindow):
 
 
 def main() -> int:
+    if sys.argv[1:] == ["--version"]:
+        print(f"viewfindrr {__version__}")
+        return 0
+    if sys.argv[1:] == ["--smoke-test"]:
+        from .package_check import check_install
+
+        return check_install()
     app = QApplication(sys.argv)
     app.setApplicationName("viewfindrr")
     app.setDesktopFileName("viewfindrr")
