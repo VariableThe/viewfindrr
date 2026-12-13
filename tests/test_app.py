@@ -297,6 +297,24 @@ class ScopeViewTests(unittest.TestCase):
         self.assertEqual(window.font().family(), "JetBrains Mono")
         window.close()
 
+    def test_homebrew_mac_writes_to_movies_not_the_working_directory(self) -> None:
+        with patch("monitor_desktop.app.sys.platform", "darwin"):
+            with patch.dict(os.environ, VIEWFINDRR_PACKAGE_MANAGER="homebrew"):
+                self.assertEqual(MonitorWindow._output_dir(), Path.home() / "Movies" / "Viewfindrr")
+            with patch.dict(os.environ, VIEWFINDRR_PACKAGE_MANAGER=""):
+                self.assertEqual(MonitorWindow._output_dir(), Path.cwd() / "recordings")
+
+    def test_homebrew_does_not_launch_the_source_updater(self) -> None:
+        with patch.dict(os.environ, VIEWFINDRR_PACKAGE_MANAGER="homebrew"):
+            window = MonitorWindow()
+            self.addCleanup(window.close)
+            window.show_settings()
+            self.assertFalse(window.settings_dialog.update_button.isEnabled())
+            self.assertTrue(window.settings_dialog.update_button.isHidden())
+            self.assertIn("brew upgrade viewfindrr", window.settings_dialog.update_status.text())
+            window.start_application_update()
+            self.assertIsNone(window.update_process)
+
     def test_vector_icons_and_settings_update_control_are_available(self) -> None:
         window = MonitorWindow()
 
