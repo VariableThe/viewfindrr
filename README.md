@@ -33,6 +33,27 @@ the connected camera, lens and current mode.
 
 ## Install and launch
 
+### Homebrew (Apple silicon, macOS 15+)
+
+```sh
+brew install variablethe/tap/viewfindrr
+viewfindrr
+```
+
+This is a **formula**, not a cask. Run `viewfindrr` in Terminal to open the Qt
+desktop app. Homebrew installs the tagged source and checked Python wheels
+locally, without a prebuilt app bundle. The installed command does not require
+a running development checkout. Frames and recordings go to
+`~/Movies/Viewfindrr/`. Try `viewfindrr --version` or
+`viewfindrr --smoke-test` without plugging in a camera.
+
+USB functions still depend on the camera, its selected connection mode and
+macOS permissions. OBS Virtual Camera needs a separate OBS installation and
+driver registration. The [package checks](packaging/macos/README.md) do not
+test a physical camera, a phone or the OBS driver.
+
+### Python source install (macOS or Linux)
+
 Paste this single line into a macOS or Linux terminal. It downloads the app into an isolated user-local Python environment, installs its dependencies, and launches it:
 
 ```bash
@@ -45,7 +66,7 @@ The installer requires Python 3.11+, `curl`, and `tar`. It never installs global
 ~/.local/bin/viewfindrr
 ```
 
-The installer also adds the app to the application menu as `viewfindrr`; `~/.local/bin/viewfindrr` still works from a terminal.
+On Linux the installer also adds the app to the application menu as `viewfindrr`; `~/.local/bin/viewfindrr` still works from a terminal.
 
 On Linux the installer also offers the one-time virtual-camera setup with a single y/N question when a terminal is available. `VIEWFINDRR_SETUP_VCAM=1` forces it, `VIEWFINDRR_SETUP_VCAM=0` suppresses it. When piped with no terminal it prints the setup command instead of prompting. The installer itself never uses sudo or installs OS packages.
 
@@ -57,7 +78,10 @@ export PATH="$HOME/.local/bin:$PATH"
 
 ## Update
 
-Use the gear button in the app's top bar, open **Settings**, then select **Update app**. The update is installed in the existing isolated environment and takes effect after restart. The same update can be run from a terminal:
+**Homebrew:** run `brew upgrade viewfindrr`. The in-app updater is disabled
+for this command because it targets the separate source installer.
+
+**Python installer:** use the gear button in the app's top bar, open **Settings**, then select **Update app**. The update is installed in the existing isolated environment and takes effect after restart. The same update can be run from a terminal:
 
 ```bash
 curl -fsSL https://raw.githubusercontent.com/VariableThe/viewfindrr/main/scripts/update.sh | sh
@@ -78,7 +102,7 @@ make run
 - **Looks and LUTs:** Neutral, Warm Film, Soft Matte, Teal and Amber, and Monochrome monitoring looks, plus custom `.cube` LUT preview and strength control.
 - **Presets:** Clean Preview, Focus Check, Exposure Check, Framing, and Director's View monitor setups, plus opt-in camera setups and persistent named custom camera setups for compatible bodies.
 - **Camera controls:** Sliders scrub through exact camera-supported ISO, shutter, aperture, white balance, and focus values; the value field beside each slider supports direct entry. Remote zoom appears only when the connected transport reports compatible power-zoom support.
-- **Local output:** Monitor-feed recording and PNG frame export are written locally under `recordings/`.
+- **Local output:** Monitor-feed recording and PNG frame export are written locally under `recordings/` (Homebrew: `~/Movies/Viewfindrr/`).
 - **Virtual camera output:** Send any connected source—including RTSP, HTTP, or MJPEG streams—to meeting and calling apps through a dedicated `viewfindrr` device that starts automatically whenever a video source or camera live view becomes active.
 
 ## Connecting a Sony camera

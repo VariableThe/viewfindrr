@@ -1,0 +1,54 @@
+name: macOS source install
+
+on:
+  pull_request:
+    branches: [main]
+  push:
+    branches: [main]
+    tags: ["v*"]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  check:
+    name: Apple silicon source smoke
+    runs-on: macos-15
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v5
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@v6
+        with:
+          python-version: "3.12"
+          architecture: arm64
+      - name: Fetch pinned runtime wheels
+        run: |
+          test "$(uname -m)" = arm64
+          python -m pip download --only-binary=:all: --require-hashes \
+            -r packaging/macos/requirements.txt -d "$RUNNER_TEMP/wheels"
+      - name: Install from the local wheelhouse and launch outside the checkout
+        run: |
+          prefix="$RUNNER_TEMP/viewfindrr"
+          python -m venv --without-pip "$prefix"
+          runner="$prefix/bin/python3.12"
+          python -m pip --python "$runner" install --no-index --only-binary=:all: \
+            --require-hashes --find-links "$RUNNER_TEMP/wheels" -r packaging/macos/requirements.txt
+          python -m pip --python "$runner" check
+          cp -R monitor_desktop "$prefix/lib/python3.12/site-packages/"
+          version="$(python -c 'import tomllib; print(tomllib.load(open("pyproject.toml","rb"))["project"]["version"])')"
+          if [[ "$GITHUB_REF_TYPE" == tag ]]; then test "$GITHUB_REF_NAME" = "v$version"; fi
+          cd "$RUNNER_TEMP"
+          export VIEWFINDRR_PACKAGE_MANAGER=homebrew
+          test "$("$runner" -I -m monitor_desktop.app --version)" = "viewfindrr $version"
+          "$runner" -I -m monitor_desktop.app --smoke-test
+      - name: Test package behavior and phone controls
+        env:
+          QT_QPA_PLATFORM: offscreen
+        run: |
+          "$RUNNER_TEMP/viewfindrr/bin/python3.12" -m unittest -v \
+            tests.test_app.ScopeViewTests.test_homebrew_does_not_launch_the_source_updater \
+            tests.test_app.ScopeViewTests.test_homebrew_mac_writes_to_movies_not_the_working_directory \
+            tests.test_remote_panel tests.test_remote_server
