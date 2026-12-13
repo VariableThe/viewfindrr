@@ -20,6 +20,8 @@ classifiers = [
   "Programming Language :: Python :: 3",
 ]
 dependencies = [
+  "cryptography>=43",
+  "qrcode>=8,<9",
   "gphoto2>=2.6.0; sys_platform != 'win32'",
   "numpy>=2.0",
   "opencv-python>=4.10",

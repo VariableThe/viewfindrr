@@ -8,6 +8,7 @@ control available through the transport a particular camera actually supports.
 from __future__ import annotations
 
 import json
+import math
 import socket
 import threading
 import time
@@ -29,6 +30,13 @@ except ImportError:  # pragma: no cover - exercised on systems without the optio
 
 class CameraError(RuntimeError):
     """A camera operation could not be completed."""
+
+
+class FocusReleaseError(CameraError):
+    """The camera did not confirm release of a remote half-press."""
+
+
+PHONE_SETTINGS = ("iso", "shutter", "aperture", "white_balance", "focus_mode")
 
 
 @dataclass(frozen=True)
@@ -286,6 +294,45 @@ class GPhotoBackend:
         except CameraError:
             return False
 
+    def phone_actions(self) -> list[str]:
+        """Only advertise working-shaped, writable controls to the companion."""
+        actions = []
+        with self._lock:
+            try:
+                zoom = self._get_widget("zoom")
+                lo, hi, step = self._numeric_range(zoom.get_range())
+                current = self._numeric_value(zoom.get_value())
+                if not zoom.get_readonly() and all(map(math.isfinite, (lo, hi, step, current))) and lo < hi:
+                    actions.extend(("zoom_out", "zoom_in"))
+            except Exception:
+                pass  # Missing and non-range widgets are not zoom controls.
+            try:
+                if not self._get_widget("autofocus").get_readonly():
+                    actions.append("focus")
+            except Exception:
+                pass
+        return actions
+
+    def phone_setting(self, name: str) -> tuple[list[str], str | None]:
+        if name not in PHONE_SETTINGS or not self.property_writable(name):
+            return [], None
+        try:
+            values = self.available_values(name)
+            return values, self.current_value(name) if values else None
+        except Exception:
+            return [], None
+
+    def phone_action(self, action: str) -> None:
+        if action not in self.phone_actions():
+            raise CameraError("This camera does not currently offer that control.")
+        self.action(action)  # USB zoom is already a finite increment; autofocus is one-shot.
+
+    def phone_set(self, name: str, value: str) -> None:
+        if name not in PHONE_SETTINGS:
+            raise CameraError("This camera does not currently offer that setting.")
+        # The companion only sends the exact advertised widget choices, not UI aliases.
+        self._set_widget_value(self._setting_widgets[name], value)
+
     def _capture_preview(self) -> np.ndarray:
         with self._lock:
             try:
@@ -396,6 +443,13 @@ class SonyRemoteApiBackend:
         "record_stop": "stopMovieRec",
     }
     _zoom_actions = {"zoom_in": "in", "zoom_out": "out"}
+    _phone_setting_getters = {
+        "iso": "getAvailableIsoSpeedRate",
+        "shutter": "getAvailableShutterSpeed",
+        "aperture": "getAvailableFNumber",
+        "focus_mode": "getAvailableFocusMode",
+    }
+    _phone_focus_release = "cancelHalfPressShutter"
 
     def __init__(self, endpoint: str = "") -> None:
         self.endpoint = self._normalise_endpoint(endpoint)
@@ -544,11 +598,58 @@ class SonyRemoteApiBackend:
             return "actZoom" in self.available_api_names
         return True
 
+    def phone_actions(self) -> list[str]:
+        actions = list(self._zoom_actions) if "actZoom" in self.available_api_names else []
+        if {"actHalfPressShutter", self._phone_focus_release} <= self.available_api_names:
+            actions.append("focus")
+        return actions
+
+    def phone_setting(self, name: str) -> tuple[list[str], str | None]:
+        # These methods have the documented [current, choices] form and a scalar setter.
+        getter = self._phone_setting_getters.get(name)
+        if not getter or {getter, self._setting_methods[name]} - self.available_api_names:
+            return [], None
+        result = self._result_values(self._call(getter, [], timeout=2.0))
+        if len(result) != 2 or not isinstance(result[0], str) or not isinstance(result[1], list):
+            return [], None
+        values = [value for value in result[1] if isinstance(value, str)]
+        return values, result[0]
+
+    def phone_action(self, action: str) -> None:
+        if action not in self.phone_actions():
+            raise CameraError("This camera does not currently offer that control.")
+        if action in self._zoom_actions:
+            # Camera Remote API v2.40, p. 53: 1shot stops on the camera itself.
+            self._call("actZoom", [self._zoom_actions[action], "1shot"], timeout=2.0)
+            return
+        try:
+            self._call("actHalfPressShutter", [], timeout=2.0)
+            # Give the camera a short autofocus pulse without depending on a
+            # second phone message or leaving a held half-press on disconnect.
+            time.sleep(0.25)
+        finally:
+            # A request timing out does not prove the camera did not execute it.
+            for _ in range(2):
+                try:
+                    self._call(self._phone_focus_release, [], timeout=1.0)
+                except CameraError:
+                    continue
+                break
+            else:
+                raise FocusReleaseError("Check autofocus on the camera: release not confirmed.")
+
+    def phone_set(self, name: str, value: str) -> None:
+        if name not in self._phone_setting_getters:
+            raise CameraError("This camera does not currently offer that setting.")
+        self._call(self._setting_methods[name], [value], timeout=2.0)
+
     def read_telemetry(self) -> CameraTelemetry:
         # No thermal or battery telemetry is known over the Wi-Fi remote API.
         return CameraTelemetry()
 
-    def _call(self, method: str, params: list[Any], version: str = "1.0") -> dict[str, Any]:
+    def _call(
+        self, method: str, params: list[Any], version: str = "1.0", *, timeout: float = 8.0
+    ) -> dict[str, Any]:
         if not self.endpoint:
             raise CameraError("Connect to a Sony camera first.")
         payload = {"method": method, "params": params, "id": self._request_id, "version": version}
@@ -561,13 +662,17 @@ class SonyRemoteApiBackend:
             method="POST",
         )
         try:
-            with urllib.request.urlopen(request, timeout=8) as response:
+            with urllib.request.urlopen(request, timeout=timeout) as response:
                 data = json.loads(response.read().decode("utf-8"))
         except urllib.error.HTTPError as exc:
             detail = exc.read().decode("utf-8", "ignore")
             raise CameraError(f"Sony Wi-Fi API returned HTTP {exc.code}: {detail}") from exc
         except urllib.error.URLError as exc:
             raise CameraError(f"Could not reach Sony camera: {exc.reason}") from exc
+        except (OSError, ValueError) as exc:
+            raise CameraError("Sony camera did not return a usable response.") from exc
+        if not isinstance(data, dict):
+            raise CameraError("Sony camera did not return a usable response.")
         if data.get("error"):
             error = data["error"]
             raise CameraError(f"Sony Wi-Fi API error: {error}")

@@ -61,6 +61,7 @@ from .idle import (
     should_stop,
 )
 from . import __version__
+from .remote_panel import PhoneRemotePanel
 from .telemetry_poller import TelemetryPoller
 from .thermal import STATE_CAUTION, STATE_CRITICAL, evaluate_telemetry
 from .video_tools import (
@@ -605,6 +606,8 @@ class MonitorWindow(QMainWindow):
         self.camera_recording = False
         self.virtual_camera = VirtualCameraOutput()
         self.active_backend: GPhotoBackend | SonyRemoteApiBackend | SonySdkServerBackend | None = None
+        self._phone_camera: tuple[GPhotoBackend | SonyRemoteApiBackend, str] | None = None
+        self._phone_remote: PhoneRemotePanel | None = None
         self.discovered_devices: list[CameraDevice] = []
         self.preset_path = preset_path or custom_camera_preset_path()
         self.custom_camera_presets = load_custom_camera_presets(self.preset_path)
@@ -740,8 +743,9 @@ class MonitorWindow(QMainWindow):
             return
         if self.capture is None:
             return
-        self._release_capture()
         self._idle_paused = True
+        self._stop_phone_remote("Phone remote ended because the stream paused.")
+        self._release_capture()
         self.connection_label.setText("STREAM PAUSED")
         self._show_idle_paused_frame()
         self._notify("Stream paused after no activity. Move the mouse or press a key to resume.")
@@ -780,6 +784,8 @@ class MonitorWindow(QMainWindow):
             self._notify("Could not resume streaming — reconnect the source.", error=True)
         finally:
             self._resuming_from_idle = False
+            if self._phone_remote is not None:
+                self._phone_remote.refresh_camera()
 
     def _poll_telemetry(self) -> None:
         if self._idle_paused:
@@ -1093,6 +1099,11 @@ class MonitorWindow(QMainWindow):
         self.settings_button.setToolTip("Settings")
         self.settings_button.clicked.connect(self.show_settings)
         layout.addWidget(self.settings_button)
+        self.phone_remote_button = QToolButton()
+        self.phone_remote_button.setText("Phone remote")
+        self.phone_remote_button.setToolTip("Pair an Android phone to control the connected camera")
+        self.phone_remote_button.clicked.connect(self.show_phone_remote)
+        layout.addWidget(self.phone_remote_button)
         self.record_button = QPushButton("Record monitor")
         self.record_button.setIcon(app_icon("circle"))
         self.record_button.clicked.connect(self.toggle_recording)
@@ -1593,6 +1604,7 @@ class MonitorWindow(QMainWindow):
         self._idle_resume = {"kind": "camera", "label": label}
 
     def disconnect_source(self) -> None:
+        self._stop_phone_remote("Phone remote ended because the source disconnected.")
         self._record_activity()
         self._release_capture()
         self.latest_source_frame = None
@@ -1765,6 +1777,8 @@ class MonitorWindow(QMainWindow):
         except CameraError as exc:
             self._notify(str(exc), error=True)
             return
+        self._phone_camera = None
+        self._stop_phone_remote("Phone remote ended while searching for cameras.")
         self.active_backend = backend
         self._populate_camera_devices(devices)
         if devices:
@@ -1814,6 +1828,13 @@ class MonitorWindow(QMainWindow):
         return backend, backend.discover()
 
     def connect_camera(self) -> None:
+        # Never repoint a backend while an autofocus release can still be due.
+        if self._phone_remote is not None and self._phone_remote.busy:
+            self._stop_phone_remote("Wait for the current phone operation before reconnecting.")
+            self._notify("Finishing the phone operation. Connect again in a moment.", error=True)
+            return
+        self._phone_camera = None
+        self._stop_phone_remote("Phone remote ended while connecting a camera.")
         index = self.backend_select.currentIndex()
         expected = (SonyRemoteApiBackend, GPhotoBackend, SonySdkServerBackend)[index]
         try:
@@ -1849,7 +1870,11 @@ class MonitorWindow(QMainWindow):
         device: CameraDevice,
         automatic: bool = False,
     ) -> None:
+        self._stop_phone_remote("Phone remote ended because the camera changed.")
         self.active_backend = backend
+        self._phone_camera = (backend, device.name) if isinstance(backend, (GPhotoBackend, SonyRemoteApiBackend)) else None
+        if self._phone_remote is not None:
+            self._phone_remote.refresh_camera()
         self.active_camera_label.setText(f"{device.name}\n{backend.name}")
         self.preview_camera_label.setText(f"{device.name} connected")
         self.preview_camera_status.setText(f"Connected via {backend.name}")
@@ -2226,6 +2251,30 @@ class MonitorWindow(QMainWindow):
         self.settings_dialog.raise_()
         self.settings_dialog.activateWindow()
 
+    def phone_camera(self) -> tuple[GPhotoBackend | SonyRemoteApiBackend, str] | None:
+        camera = self._phone_camera
+        if camera is None or camera[0] is not self.active_backend or self._idle_paused:
+            return None
+        return camera
+
+    def phone_setting_applied(self, name: str, value: str) -> None:
+        control = self.camera_setting_boxes.get(name)
+        if control is not None:
+            control.setCurrentText(value)
+        self._notify(f"Phone requested {name.replace('_', ' ')}: {value}.")
+
+    def show_phone_remote(self) -> None:
+        if self._phone_remote is None:
+            self._phone_remote = PhoneRemotePanel(self)
+        self._phone_remote.present()
+
+    def set_phone_remote_status(self, state: str) -> None:
+        self.phone_remote_button.setText(f"Phone: {state}" if state else "Phone remote")
+
+    def _stop_phone_remote(self, reason: str) -> None:
+        if self._phone_remote is not None:
+            self._phone_remote.stop(reason)
+
     def start_application_update(self) -> None:
         if sys.platform == "win32":
             if self.settings_dialog is not None:
@@ -2274,6 +2323,7 @@ class MonitorWindow(QMainWindow):
             QTimer.singleShot(400, self.auto_connect_usb_camera)
 
     def closeEvent(self, event: Any) -> None:  # noqa: N802 - Qt API
+        self._stop_phone_remote("Phone remote closed with Viewfindrr.")
         poller = getattr(self, "telemetry_poller", None)
         if poller is not None:
             poller.shutdown()
