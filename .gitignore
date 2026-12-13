@@ -12,3 +12,10 @@ recordings/
 Thumbs.db
 .env
 .env.local
+
+# Android signing material is local-only.
+*.p12
+*.keystore
+*.jks
+*.pass
+*.apk

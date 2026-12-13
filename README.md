@@ -17,6 +17,20 @@ It is designed for Linux and macOS. Windows can use capture cards, webcams, loca
 
 The screenshots intentionally show an offline monitor state. No camera footage is included in this repository.
 
+## Android phone remote
+
+Use an Android phone as a wireless controller for the **Sony camera already
+connected to Viewfindrr on Linux or macOS**. Open **Phone remote**, select a
+private network interface, and choose **Start pairing**. Scan the QR code in
+Viewfindrr Remote, then approve the phone on the desktop. No camera footage
+leaves the computer. The phone does not act as the camera.
+
+The [setup, build and testing guide](android/README.md) explains manual pairing,
+Tailscale, supported camera controls and safe disconnection. Controls depend on
+the connected camera, lens and current mode.
+
+<img src="docs/screenshots/android-remote.png" width="430" alt="Phone pairing panel with nonfunctional example details">
+
 ## Install and launch
 
 Paste this single line into a macOS or Linux terminal. It downloads the app into an isolated user-local Python environment, installs its dependencies, and launches it:
