@@ -401,8 +401,10 @@ class GPhotoBackend:
         return float(np.clip(current + travel * direction, bottom, top))
 
     def _get_widget(self, name: str) -> Any:
+        # Fetch only this widget: get_config() rebuilds the whole tree on every
+        # call (see read_telemetry for its cost on a ZV-E10).
         try:
-            widget = self._camera().get_config().get_child_by_name(name)
+            widget = self._camera().get_single_config(name)
         except Exception as exc:
             raise CameraError(f"Could not read camera setting: {exc}") from exc
         if widget is None:

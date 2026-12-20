@@ -49,6 +49,55 @@ class SonyRemoteApiBackendTests(unittest.TestCase):
             backend.action("zoom_in")
 
 
+class FakeGPhotoWidget:
+    def __init__(
+        self,
+        value: object,
+        choices: tuple[str, ...] = (),
+        readonly: bool = False,
+        value_range: tuple[float, float, float] | None = None,
+    ) -> None:
+        self.value = value
+        self.choices = choices
+        self.readonly = readonly
+        self.value_range = value_range
+
+    def get_value(self) -> object:
+        return self.value
+
+    def count_choices(self) -> int:
+        return len(self.choices)
+
+    def get_choice(self, index: int) -> str:
+        return self.choices[index]
+
+    def get_readonly(self) -> int:
+        return int(self.readonly)
+
+    def get_range(self) -> tuple[float, float, float] | None:
+        return self.value_range
+
+
+class FakeGPhotoCamera:
+    """Counts full config fetches, which cost ~350-620 ms each on a ZV-E10."""
+
+    def __init__(self, widgets: dict[str, FakeGPhotoWidget]) -> None:
+        self.widgets = widgets
+        self.full_config_fetches = 0
+
+    def get_config(self) -> FakeGPhotoCamera:
+        self.full_config_fetches += 1
+        return self  # Stands in for the root widget of the whole tree.
+
+    def get_child_by_name(self, name: str) -> FakeGPhotoWidget:
+        return self.get_single_config(name)
+
+    def get_single_config(self, name: str) -> FakeGPhotoWidget:
+        if name not in self.widgets:
+            raise RuntimeError("[-2] Bad parameters")  # python-gphoto2's error for an unknown name
+        return self.widgets[name]
+
+
 class GPhotoBackendTests(unittest.TestCase):
     def test_uses_camera_config_widget_names(self) -> None:
         self.assertEqual(GPhotoBackend._setting_widgets["iso"], "iso")
@@ -58,6 +107,40 @@ class GPhotoBackendTests(unittest.TestCase):
     def test_zoom_target_moves_within_reported_range(self) -> None:
         self.assertEqual(GPhotoBackend._zoom_target("zoom_in", 50, 0, 100, 1), 53.5)
         self.assertEqual(GPhotoBackend._zoom_target("zoom_out", 2, 0, 100, 1), 0)
+
+    def test_setting_reads_fetch_only_the_widget_they_need(self) -> None:
+        camera = FakeGPhotoCamera(
+            {
+                "iso": FakeGPhotoWidget("200", choices=("Auto ISO", "100", "200")),
+                "shutterspeed": FakeGPhotoWidget("1/50", choices=("1/50",), readonly=True),
+                "zoom": FakeGPhotoWidget(42, value_range=(0, 100, 1)),
+                "autofocus": FakeGPhotoWidget(0),
+            }
+        )
+        backend = GPhotoBackend()
+        backend.camera = camera
+
+        self.assertEqual(backend.available_values("iso"), ["Auto ISO", "100", "200"])
+        self.assertEqual(backend.current_value("iso"), "200")
+        self.assertTrue(backend.property_writable("iso"))
+        self.assertFalse(backend.property_writable("shutter"))
+        self.assertTrue(backend.supports_action("zoom_in"))
+        self.assertEqual(backend.phone_actions(), ["zoom_out", "zoom_in", "focus"])
+        self.assertEqual(backend.phone_setting("iso"), (["Auto ISO", "100", "200"], "200"))
+        self.assertEqual(camera.full_config_fetches, 0)
+
+    def test_missing_settings_read_as_unavailable_without_a_full_fetch(self) -> None:
+        camera = FakeGPhotoCamera({})
+        backend = GPhotoBackend()
+        backend.camera = camera
+
+        self.assertEqual(backend.available_values("aperture"), [])
+        self.assertIsNone(backend.current_value("aperture"))
+        self.assertFalse(backend.property_writable("aperture"))
+        self.assertFalse(backend.supports_action("zoom_in"))
+        self.assertEqual(backend.phone_actions(), [])
+        self.assertEqual(backend.phone_setting("aperture"), ([], None))
+        self.assertEqual(camera.full_config_fetches, 0)
 
 
 class SonySdkServerBackendTests(unittest.TestCase):
