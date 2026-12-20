@@ -83,10 +83,19 @@ def apply_cube_lut(frame: np.ndarray, lut: np.ndarray, amount: float) -> np.ndar
     if lut is None or amount <= 0:
         return frame
     size = lut.shape[0]
-    rgb = cv2.cvtColor(frame, cv2.COLOR_BGR2RGB).astype(np.float32) / 255.0
-    coords = np.clip((rgb * (size - 1)).round().astype(np.int32), 0, size - 1)
-    graded = lut[coords[:, :, 0], coords[:, :, 1], coords[:, :, 2]]
-    graded_bgr = cv2.cvtColor(np.clip(graded * 255, 0, 255).astype(np.uint8), cv2.COLOR_RGB2BGR)
+    # Each 8-bit level always rounds to the same lattice index, so quantise the 256
+    # levels and convert the LUT entries once instead of every pixel in float.
+    levels = np.arange(256, dtype=np.float32) / 255.0
+    index = np.clip((levels * (size - 1)).round().astype(np.int32), 0, size - 1)
+    # Flat entry offsets contributed by the B, G and R channels of a BGR frame.
+    offsets = np.stack((index, index * size, index * size * size), axis=-1).reshape(1, 256, 3)
+    # BGR entry bytes padded to 32 bits, so one gather fetches a whole pixel.
+    table = np.zeros((size**3, 4), dtype=np.uint8)
+    table[:, :3] = np.clip(lut * 255, 0, 255).astype(np.uint8)[..., ::-1].reshape(-1, 3)
+    parts = cv2.LUT(frame, offsets)
+    entries = parts[:, :, 0] + parts[:, :, 1] + parts[:, :, 2]
+    graded = table.view(np.uint32).ravel()[entries].view(np.uint8).reshape(*entries.shape, 4)
+    graded_bgr = cv2.cvtColor(graded, cv2.COLOR_BGRA2BGR)
     amount = float(np.clip(amount, 0, 1))
     return cv2.addWeighted(frame, 1 - amount, graded_bgr, amount, 0)
 
