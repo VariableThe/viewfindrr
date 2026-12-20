@@ -383,6 +383,7 @@ class VirtualCameraAutoTests(unittest.TestCase):
     def _window(self, directory: str) -> MonitorWindow:
         return MonitorWindow(Path(directory) / "camera-presets.json", Path(directory) / "virtual-camera.json")
 
+    @patch("monitor_desktop.app.sys.platform", "linux")  # exercises the Linux v4l2loopback path on any host
     def test_auto_mode_armed_then_started_notifies_and_refreshes_controls(self) -> None:
         frame = np.full((24, 32, 3), 42, dtype=np.uint8)
         with tempfile.TemporaryDirectory() as directory:
@@ -533,6 +534,7 @@ class VirtualCameraAutoTests(unittest.TestCase):
             self.assertEqual(reloaded.virtual_camera_device.text(), "/dev/video10")
             reloaded.close()
 
+    @patch("monitor_desktop.app.sys.platform", "linux")  # exercises the Linux v4l2loopback path on any host
     def test_unresolved_device_shows_remediation_once_per_arming(self) -> None:
         frame = np.full((24, 32, 3), 42, dtype=np.uint8)
         with tempfile.TemporaryDirectory() as directory:
@@ -555,6 +557,7 @@ class VirtualCameraAutoTests(unittest.TestCase):
                 self.assertEqual(window.status_label.text(), "untouched")
             window.close()
 
+    @patch("monitor_desktop.app.sys.platform", "linux")  # exercises the Linux v4l2loopback path on any host
     def test_busy_device_shows_busy_message(self) -> None:
         frame = np.full((24, 32, 3), 42, dtype=np.uint8)
         with tempfile.TemporaryDirectory() as directory:
