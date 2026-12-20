@@ -1,6 +1,8 @@
 from __future__ import annotations
 
 import unittest
+from types import SimpleNamespace
+from unittest.mock import patch
 
 from monitor_desktop.backends import CameraError, GPhotoBackend, SonyRemoteApiBackend, SonySdkServerBackend
 
@@ -90,7 +92,7 @@ class FakeGPhotoCamera:
         return self  # Stands in for the root widget of the whole tree.
 
     def get_child_by_name(self, name: str) -> FakeGPhotoWidget:
-        return self.get_single_config(name)
+        return self.widgets[name]
 
     def get_single_config(self, name: str) -> FakeGPhotoWidget:
         if name not in self.widgets:
@@ -141,6 +143,46 @@ class GPhotoBackendTests(unittest.TestCase):
         self.assertEqual(backend.phone_actions(), [])
         self.assertEqual(backend.phone_setting("aperture"), ([], None))
         self.assertEqual(camera.full_config_fetches, 0)
+
+    def test_legacy_binding_without_single_config_reads_the_full_tree(self) -> None:
+        root = FakeGPhotoCamera({"iso": FakeGPhotoWidget("200", choices=("100", "200"))})
+        backend = GPhotoBackend()
+        backend.camera = SimpleNamespace(get_config=root.get_config)
+
+        self.assertEqual(backend.available_values("iso"), ["100", "200"])
+        self.assertEqual(backend.current_value("iso"), "200")
+        self.assertEqual(root.full_config_fetches, 2)
+
+    def test_unsupported_single_config_falls_back_but_transport_errors_do_not(self) -> None:
+        class GPhoto2Error(Exception):
+            def __init__(self, code: int) -> None:
+                super().__init__(f"gphoto error {code}")
+                self.code = code
+
+        class Camera(FakeGPhotoCamera):
+            error: Exception = GPhoto2Error(-6)
+
+            def get_single_config(self, name: str) -> FakeGPhotoWidget:
+                raise self.error
+
+        camera = Camera({"iso": FakeGPhotoWidget("200", choices=("100", "200"))})
+        backend = GPhotoBackend()
+        backend.camera = camera
+        binding = SimpleNamespace(GPhoto2Error=GPhoto2Error, GP_ERROR_NOT_SUPPORTED=-6)
+
+        with patch("monitor_desktop.backends.gp", binding):
+            self.assertEqual(backend.current_value("iso"), "200")
+            self.assertEqual(camera.full_config_fetches, 1)
+
+            camera.error = NotImplementedError()
+            self.assertEqual(backend.current_value("iso"), "200")
+            self.assertEqual(camera.full_config_fetches, 2)
+
+            for failure in (GPhoto2Error(-2), TimeoutError("USB timeout"), OSError("disconnected")):
+                with self.subTest(failure=failure):
+                    camera.error = failure
+                    self.assertIsNone(backend.current_value("iso"))
+            self.assertEqual(camera.full_config_fetches, 2)
 
 
 class SonySdkServerBackendTests(unittest.TestCase):
