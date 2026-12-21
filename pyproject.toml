@@ -4,7 +4,7 @@ build-backend = "setuptools.build_meta"
 
 [project]
 name = "viewfindrr"
-version = "0.2.3"
+version = "0.2.4"
 description = "Linux-first desktop monitoring and remote-control app for Sony cameras"
 readme = "README.md"
 requires-python = ">=3.11"
