@@ -25,10 +25,13 @@ Homebrew for updates rather than changing an unrelated source install:
 2. Require Linux CI and the **Apple silicon source smoke** job. The latter
    downloads hash-locked wheels, installs offline, checks dependencies, then
    runs the installed app outside the checkout and exercises the phone
-   controls against fixtures. It neither publishes nor uploads binaries.
-3. Release a tag matching `vMAJOR.MINOR.PATCH`. The formula must pin the SHA-256
-   of that exact GitHub source archive. Never substitute a moving branch.
-4. On Apple silicon, install the formula from the tap and run
+   controls against fixtures.
+3. Push a tag matching `vMAJOR.MINOR.PATCH` for a commit on main. CI publishes
+   the source archive and its SHA-256, and the tap opens a formula update within
+   six hours. It merges once the install and smoke test pass.
+4. If [requirements.txt](requirements.txt) changed, update the formula's
+   resources by hand in the tap.
+5. On Apple silicon, install the formula from the tap and run
    `brew test variablethe/tap/viewfindrr`. For manual checks, run
    `viewfindrr --version` and `viewfindrr --smoke-test`.
 

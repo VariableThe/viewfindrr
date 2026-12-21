@@ -52,3 +52,51 @@ jobs:
             tests.test_app.ScopeViewTests.test_homebrew_does_not_launch_the_source_updater \
             tests.test_app.ScopeViewTests.test_homebrew_mac_writes_to_movies_not_the_working_directory \
             tests.test_remote_panel tests.test_remote_server
+      - name: Archive the tested source
+        if: github.ref_type == 'tag'
+        run: |
+          name="viewfindrr-${GITHUB_REF_NAME#v}"
+          mkdir "$RUNNER_TEMP/release"
+          git archive --format=tar.gz --prefix="$name/" --output "$RUNNER_TEMP/release/$name.tar.gz" HEAD
+          cd "$RUNNER_TEMP/release" && shasum -a 256 "$name.tar.gz" > "$name.tar.gz.sha256"
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
+        if: github.ref_type == 'tag'
+        with:
+          name: viewfindrr-source
+          path: ${{ runner.temp }}/release/
+          if-no-files-found: error
+
+  publish:
+    name: Publish the tested archive
+    needs: check
+    if: github.event_name == 'push' && github.ref_type == 'tag'
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    permissions:
+      contents: write
+      actions: read
+    steps:
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8
+        with:
+          name: viewfindrr-source
+      - name: Publish a stable release from main without replacing assets
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+        run: |
+          [[ "$GITHUB_REF_NAME" =~ ^v[0-9]+\.[0-9]+\.[0-9]+$ ]]
+          status="$(gh api "repos/$GH_REPO/compare/main...$GITHUB_REF_NAME" --jq .status)"
+          if [[ "$status" != identical && "$status" != behind ]]; then
+            echo "$GITHUB_REF_NAME is not on main." >&2
+            exit 1
+          fi
+          # Linux CI runs on main, not on tags.
+          passed="$(gh api "repos/$GH_REPO/actions/workflows/ci.yml/runs?head_sha=$GITHUB_SHA&branch=main&status=success" --jq .total_count)"
+          if [[ "$passed" == 0 ]]; then
+            echo "Linux CI has not passed for this commit on main. Rerun this job once it has." >&2
+            exit 1
+          fi
+          asset="viewfindrr-${GITHUB_REF_NAME#v}.tar.gz"
+          sha256sum --check "$asset.sha256"
+          gh release create "$GITHUB_REF_NAME" "$asset" "$asset.sha256" \
+            --verify-tag --generate-notes --title "viewfindrr ${GITHUB_REF_NAME#v}"
