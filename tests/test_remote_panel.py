@@ -132,6 +132,119 @@ class PhonePairingTests(unittest.TestCase):
         self.assertEqual(self.request("action", name="zoom_out").response, {"ok": True})
         self.backend._call.assert_called_with("actZoom", ["out", "1shot"], timeout=2.0)
 
+    def test_usb_phone_and_desktop_keep_parity_across_config_readers(self) -> None:
+        settings = {
+            "iso": ("iso", ("100", "200")),
+            "shutter": ("shutterspeed", ("1/50", "1/100")),
+            "aperture": ("f-number", ("2.8", "4.0")),
+            "white_balance": ("whitebalance", ("Automatic", "Tungsten")),
+            "focus_mode": ("focusmode", ("AF-S", "AF-C")),
+        }
+        device = CameraDevice("usb:fixture", "Synthetic Sony USB camera", GPhotoBackend.name)
+        expected_choices = {name: list(values) for name, (_, values) in settings.items()}
+        initial_values = {name: values[0] for name, values in expected_choices.items()}
+
+        def make_widget(value, values=()):
+            widget = Mock()
+            widget.get_value.return_value = value
+            widget.count_choices.return_value = len(values)
+            widget.get_choice.side_effect = values.__getitem__
+            widget.get_readonly.return_value = False
+            widget.set_value.side_effect = lambda new_value: setattr(widget.get_value, "return_value", new_value)
+            return widget
+
+        # Count full-tree reads at the driver boundary rather than asserting
+        # elapsed time. The two writes must each still load and commit a tree.
+        for mode, expected_full_reads in (
+            ("legacy binding", (16, 17, 4, 1)),
+            ("single-config", (0, 0, 1, 1)),
+            ("one unsupported widget", (3, 3, 4, 1)),
+        ):
+            with self.subTest(mode=mode):
+                widgets = {widget: make_widget(values[0], values) for widget, values in settings.values()}
+                widgets["zoom"] = make_widget(42)
+                widgets["zoom"].get_range.return_value = (0, 100, 1)
+                widgets["autofocus"] = make_widget(0)
+
+                methods = ["get_config", "set_config", "exit"]
+                if mode != "legacy binding":
+                    methods.append("get_single_config")
+                camera = Mock(spec=methods)
+                config = camera.get_config.return_value
+                config.get_child_by_name.side_effect = widgets.__getitem__
+
+                def single_config(name):
+                    if mode == "one unsupported widget" and name == "whitebalance":
+                        raise NotImplementedError
+                    return widgets[name]
+
+                if mode != "legacy binding":
+                    camera.get_single_config.side_effect = single_config
+
+                self.window.backend_select.setCurrentIndex(1)
+                with (
+                    patch.object(GPhotoBackend, "discover", return_value=[device]),
+                    patch.object(GPhotoBackend, "connect", autospec=True,
+                                 side_effect=lambda backend, _: setattr(backend, "camera", camera)),
+                ):
+                    self.window.connect_camera()
+                connect_reads = camera.get_config.call_count
+                for name, values in expected_choices.items():
+                    control = self.window.camera_setting_boxes[name]
+                    self.assertTrue(control.isEnabled())
+                    self.assertEqual(control.values(), values)
+                    self.assertEqual(control.currentText(), initial_values[name])
+                self.assertTrue(self.window.zoom_in_button.isEnabled())
+
+                self.start_pairing()
+                self.pair()
+                before = camera.get_config.call_count
+                self.assertEqual(
+                    self.request("state").response,
+                    {
+                        "ok": True,
+                        "camera": device.name,
+                        "actions": ["zoom_out", "zoom_in", "focus"],
+                        "settings": expected_choices,
+                        "current": initial_values,
+                    },
+                )
+                state_reads = camera.get_config.call_count - before
+                camera.set_config.assert_not_called()
+
+                before = camera.get_config.call_count
+                self.assertEqual(self.request("set", name="white_balance", value="Tungsten").response, {"ok": True})
+                phone_set_reads = camera.get_config.call_count - before
+                widgets["whitebalance"].set_value.assert_called_once_with("Tungsten")
+                self.assertEqual(self.window.camera_setting_boxes["white_balance"].currentText(), "Tungsten")
+
+                before = camera.get_config.call_count
+                focus_mode = self.window.camera_setting_boxes["focus_mode"]
+                focus_mode.value_input.setText("AF-C")
+                focus_mode.apply_button.click()
+                desktop_set_reads = camera.get_config.call_count - before
+                widgets["focusmode"].set_value.assert_called_once_with("AF-C")
+                self.assertEqual(camera.set_config.call_count, 2)
+                self.assertEqual(camera.set_config.call_args.args, (config,))
+                self.assertEqual(
+                    (connect_reads, state_reads, phone_set_reads, desktop_set_reads), expected_full_reads,
+                )
+
+                current = self.request("state").response["current"]
+                self.assertEqual(current, {**initial_values, "white_balance": "Tungsten", "focus_mode": "AF-C"})
+                self.assertEqual(self.request("action", name="zoom_in").response, {"ok": True})
+                self.assertEqual(self.request("action", name="focus").response, {"ok": True})
+                widgets["zoom"].set_value.assert_called_once_with(45.5)
+                widgets["autofocus"].set_value.assert_called_once_with(1)
+                self.assertEqual(camera.set_config.call_count, 4)
+
+                # Revalidate live permission even if the phone last saw an
+                # editable setting. No additional write may reach the camera.
+                widgets["shutterspeed"].get_readonly.return_value = True
+                self.assertNotIn("shutter", self.request("state").response["settings"])
+                self.assertFalse(self.request("set", name="shutter", value="1/100").response["ok"])
+                self.assertEqual(camera.set_config.call_count, 4)
+
     def test_revoke_clears_pairing_and_prevents_pending_commands(self) -> None:
         server = self.start_pairing()
         self.pair()
